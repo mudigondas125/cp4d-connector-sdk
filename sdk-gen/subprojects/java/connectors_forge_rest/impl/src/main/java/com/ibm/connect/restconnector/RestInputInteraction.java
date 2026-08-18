@@ -7,6 +7,7 @@ package com.ibm.connect.restconnector;
 
 import static org.slf4j.LoggerFactory.getLogger;
 
+import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -200,7 +201,7 @@ public class RestInputInteraction implements SdkInputInteraction
      * <p>Header definitions whose {@code header} or {@code value} fields are {@code null} are
      * skipped (they are UI-only credential fields used only as inputs to other templates).
      */
-    private Map<String, String> buildAuthHeaders()
+    private Map<String, String> buildAuthHeaders() throws IOException
     {
         final AuthConfig authConfig = connector.getApiMapping().getAuthConfig();
 
@@ -214,6 +215,11 @@ public class RestInputInteraction implements SdkInputInteraction
             return null;
         }
 
+        Map<String, Object> effectiveProperties = connectionProperties;
+        if (authConfig.getType() == AuthenticationType.OAUTH2 && authConfig.isClientCredentials()) {
+            effectiveProperties = withClientCredentialsToken();
+        }
+
         final Map<String, String> headers = new HashMap<>();
 
         for (final AuthConfig.HeaderDef hd : authConfig.getHeaders()) {
@@ -221,7 +227,7 @@ public class RestInputInteraction implements SdkInputInteraction
                 // UI-only credential field — used as a $var in another entry's template
                 continue;
             }
-            final String resolved = resolveTemplate(hd.getValue(), connectionProperties);
+            final String resolved = resolveTemplate(hd.getValue(), effectiveProperties);
             if (resolved == null) {
                 LOGGER.warn("Could not resolve value template '{}' for header '{}' — skipping",
                         hd.getValue(), hd.getHeader());
@@ -234,6 +240,39 @@ public class RestInputInteraction implements SdkInputInteraction
         }
 
         return headers.isEmpty() ? null : headers;
+    }
+
+    /**
+     * Fetches (or reuses a cached) OAuth 2.0 access token via the client_credentials grant, using
+     * the {@code oauth2_token_url}, {@code oauth2_client_id}, {@code oauth2_client_secret}, and
+     * optional {@code oauth2_scope} connection properties, and returns a copy of
+     * {@link #connectionProperties} with the fetched token added under the
+     * {@code bearer_token} placeholder consumed by the {@code $authentication.headers} templates.
+     *
+     * @return the effective connection properties to use for header template resolution
+     * @throws IOException
+     *             if the token request fails
+     */
+    private Map<String, Object> withClientCredentialsToken() throws IOException
+    {
+        final Object tokenUrlObj = connectionProperties.get("oauth2_token_url");
+        final Object clientIdObj = connectionProperties.get("oauth2_client_id");
+        final Object clientSecretObj = connectionProperties.get("oauth2_client_secret");
+        final Object scopeObj = connectionProperties.get("oauth2_scope");
+
+        if (tokenUrlObj == null || clientIdObj == null || clientSecretObj == null) {
+            LOGGER.warn("OAuth2 client_credentials is configured but connection properties "
+                    + "'oauth2_token_url', 'oauth2_client_id', or 'oauth2_client_secret' are missing");
+            return connectionProperties;
+        }
+
+        final String accessToken = OAuth2ClientCredentialsTokenCache.getAccessToken(
+                tokenUrlObj.toString(), clientIdObj.toString(), clientSecretObj.toString(),
+                scopeObj != null ? scopeObj.toString() : null);
+
+        final Map<String, Object> augmented = new HashMap<>(connectionProperties);
+        augmented.put("bearer_token", accessToken);
+        return augmented;
     }
 
     /**

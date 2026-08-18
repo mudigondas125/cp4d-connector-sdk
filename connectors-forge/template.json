@@ -18,6 +18,7 @@
       }
     ]
   },
+  "_comment_oauth2_client_credentials_example": "For APIs requiring an automatic OAuth2 client_credentials token exchange, use: { \"type\": \"oauth2\", \"client_credentials\": true, \"headers\": [ { \"name\": \"bearer_token\", \"label\": \"Bearer Token\", \"description\": \"OAuth 2.0 access token\", \"masked\": true, \"header\": \"Authorization\", \"value\": \"Bearer $bearer_token\" } ] } — the engine fetches and caches the token using the oauth2_token_url, oauth2_client_id, oauth2_client_secret, and optional oauth2_scope connection properties.",
   "$tables": {
     "SIMPLE_TABLE": {
       "$path": ["/api/users"],

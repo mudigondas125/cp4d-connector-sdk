@@ -362,6 +362,93 @@
     </note>
   </example>
 
+  <example name="oauth2_client_credentials_authentication">
+    <title>API with OAuth2 Client Credentials (Automatic Token Exchange)</title>
+    <description>
+      Example API using the OAuth2 client_credentials grant, where the connector fetches
+      (and caches/refreshes) the access token automatically instead of requiring the user
+      to paste a bearer token.
+
+      Set "client_credentials": true on the $authentication block. The connector then exposes
+      oauth2_token_url, oauth2_client_id, oauth2_client_secret, and optional oauth2_scope as
+      connection properties, fetches an access token via a client_credentials POST to
+      oauth2_token_url before each request (caching it until shortly before it expires), and
+      injects it as the $bearer_token placeholder used by the "headers" templates below.
+
+      The "bearer_token" header entry itself is unchanged from the manual oauth2 example —
+      it is simply populated by the engine instead of by the user.
+    </description>
+
+    <api_info>
+      <base_url>https://api.example.com</base_url>
+      <authentication>oauth2 (client_credentials)</authentication>
+      <auth_header>Authorization: Bearer AUTO_FETCHED_TOKEN</auth_header>
+    </api_info>
+
+    <configuration>
+      <![CDATA[
+{
+  "$connector_name": "example-oauth2-client-credentials-connector",
+  "$connector_label": "Example OAuth2 Client Credentials",
+  "$connector_description": "Example REST API connector using automatic OAuth2 client_credentials token exchange",
+  "$hostname": "https://api.example.com",
+  "$authentication": {
+    "type": "oauth2",
+    "client_credentials": true,
+    "headers": [
+      {
+        "name": "bearer_token",
+        "label": "Bearer Token",
+        "description": "OAuth 2.0 access token (fetched automatically)",
+        "masked": true,
+        "header": "Authorization",
+        "value": "Bearer $bearer_token"
+      }
+    ]
+  },
+  "$tables": {
+    "CUSTOMERS": {
+      "$path": ["/v2/customers"],
+      "customer_id": "INTEGER,$key",
+      "first_name": "VARCHAR",
+      "last_name": "VARCHAR",
+      "email": "VARCHAR",
+      "registration_date": "DATE",
+      "total_purchases": "DECIMAL"
+    }
+  }
+}
+      ]]>
+    </configuration>
+
+    <mapping_decisions>
+      <decision>
+        <field>$authentication.client_credentials</field>
+        <value>true</value>
+        <reason>
+          Enables the automatic client_credentials token exchange instead of a pasted bearer token.
+          The connector collects oauth2_token_url, oauth2_client_id, oauth2_client_secret, and
+          optional oauth2_scope as connection properties (in place of a "bearer_token" field),
+          performs the token exchange, and caches the token until it is close to expiring.
+        </reason>
+      </decision>
+      <decision>
+        <field>$authentication.headers[0]</field>
+        <reason>
+          Kept identical to the manual oauth2 example — the "bearer_token" placeholder is the
+          same, only its source of truth changes (fetched vs. user-supplied).
+        </reason>
+      </decision>
+    </mapping_decisions>
+
+    <note>
+      Use this variant whenever the target API supports the OAuth2 client_credentials grant
+      (machine-to-machine authentication) and you want CP4D to manage the token lifecycle
+      automatically. Use the plain "oauth2" example (without "client_credentials") when the
+      user must paste a manually obtained/rotated bearer token instead.
+    </note>
+  </example>
+
   <example name="basic_authentication">
     <title>API with Basic Authentication</title>
     <description>
@@ -616,6 +703,29 @@
       "name": "bearer_token",
       "label": "Bearer Token",
       "description": "OAuth 2.0 access token",
+      "masked": true,
+      "header": "Authorization",
+      "value": "Bearer $bearer_token"
+    }
+  ]
+}
+      ]]>
+    </auth_type>
+
+    <auth_type name="oauth2_client_credentials">
+      <![CDATA[
+// "client_credentials": true switches the engine to fetch and cache the bearer_token
+// automatically instead of expecting the user to paste one. The connector exposes
+// oauth2_token_url, oauth2_client_id, oauth2_client_secret, and optional oauth2_scope
+// as connection properties.
+"$authentication": {
+  "type": "oauth2",
+  "client_credentials": true,
+  "headers": [
+    {
+      "name": "bearer_token",
+      "label": "Bearer Token",
+      "description": "OAuth 2.0 access token (fetched automatically)",
       "masked": true,
       "header": "Authorization",
       "value": "Bearer $bearer_token"

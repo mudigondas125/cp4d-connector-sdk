@@ -6,6 +6,7 @@
 package com.ibm.connect.restconnector;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -94,6 +95,37 @@ public class TestAdvancedFeatures
 
         final RestApiMapping mapping = RestApiMappingLoader.parse(json);
         assertEquals("oauth2", mapping.getAuthConfig().getType().getValue());
+        assertFalse(mapping.getAuthConfig().isClientCredentials());
+    }
+
+    /**
+     * Test parsing authentication configuration - oauth2 type with automatic
+     * client_credentials token exchange enabled.
+     */
+    @Test
+    public void testAuthenticationOAuth2ClientCredentials() throws Exception
+    {
+        final String json = "{\n"
+                + "  \"$hostname\": \"https://api.example.com\",\n"
+                + "  \"$authentication\": {\n"
+                + "    \"type\": \"oauth2\",\n"
+                + "    \"client_credentials\": true,\n"
+                + "    \"headers\": [\n"
+                + "      { \"name\": \"bearer_token\", \"label\": \"Bearer Token\", \"description\": \"\","
+                + " \"masked\": true, \"header\": \"Authorization\", \"value\": \"Bearer $bearer_token\" }\n"
+                + "    ]\n"
+                + "  },\n"
+                + "  \"$tables\": {\n"
+                + "    \"USERS\": {\n"
+                + "      \"$path\": [\"/users\"],\n"
+                + "      \"id\": \"VARCHAR,$key\"\n"
+                + "    }\n"
+                + "  }\n"
+                + "}";
+
+        final RestApiMapping mapping = RestApiMappingLoader.parse(json);
+        assertEquals("oauth2", mapping.getAuthConfig().getType().getValue());
+        assertTrue(mapping.getAuthConfig().isClientCredentials());
     }
 
     /**

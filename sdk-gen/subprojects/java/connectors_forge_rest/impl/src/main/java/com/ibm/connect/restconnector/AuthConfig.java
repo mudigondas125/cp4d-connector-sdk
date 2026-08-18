@@ -25,9 +25,24 @@ import java.util.List;
  *   ]
  * }
  *
- * // oauth2
+ * // oauth2 — manually pasted bearer token (legacy)
  * "$authentication": {
  *   "type": "oauth2",
+ *   "headers": [
+ *     { "name": "bearer_token", "label": "Bearer Token", "description": "OAuth 2.0 access token",
+ *       "masked": true, "header": "Authorization", "value": "Bearer $bearer_token" }
+ *   ]
+ * }
+ *
+ * // oauth2 — automatic client_credentials token exchange
+ * // When "client_credentials" is true, the engine fetches (and caches) an access token via the
+ * // OAuth 2.0 client_credentials grant using the connection properties "oauth2_token_url",
+ * // "oauth2_client_id", "oauth2_client_secret" and optional "oauth2_scope", then injects the
+ * // fetched token under the "bearer_token" placeholder before resolving the header templates
+ * // below. The "bearer_token" entry itself is therefore computed, not user-supplied.
+ * "$authentication": {
+ *   "type": "oauth2",
+ *   "client_credentials": true,
  *   "headers": [
  *     { "name": "bearer_token", "label": "Bearer Token", "description": "OAuth 2.0 access token",
  *       "masked": true, "header": "Authorization", "value": "Bearer $bearer_token" }
@@ -74,14 +89,16 @@ public class AuthConfig
 {
     private final AuthenticationType type;
     private final List<HeaderDef>    headers;
+    private final boolean            clientCredentials;
 
     /**
      * Creates an {@link AuthConfig} for {@link AuthenticationType#NONE}.
      */
     public AuthConfig()
     {
-        this.type    = AuthenticationType.NONE;
-        this.headers = Collections.emptyList();
+        this.type              = AuthenticationType.NONE;
+        this.headers           = Collections.emptyList();
+        this.clientCredentials = false;
     }
 
     /**
@@ -94,8 +111,26 @@ public class AuthConfig
      */
     public AuthConfig(AuthenticationType type, List<HeaderDef> headers)
     {
-        this.type    = type;
-        this.headers = headers != null ? Collections.unmodifiableList(headers) : Collections.emptyList();
+        this(type, headers, false);
+    }
+
+    /**
+     * Creates an {@link AuthConfig} with an explicit type, header definitions, and the
+     * {@code client_credentials} flag.
+     *
+     * @param type
+     *            the authentication type
+     * @param headers
+     *            the ordered list of header / credential definitions
+     * @param clientCredentials
+     *            {@code true} if the {@code oauth2} type should perform an automatic
+     *            client_credentials token exchange rather than expecting a pasted bearer token
+     */
+    public AuthConfig(AuthenticationType type, List<HeaderDef> headers, boolean clientCredentials)
+    {
+        this.type              = type;
+        this.headers           = headers != null ? Collections.unmodifiableList(headers) : Collections.emptyList();
+        this.clientCredentials = clientCredentials;
     }
 
     /** Returns the authentication type. */
@@ -103,6 +138,14 @@ public class AuthConfig
 
     /** Returns the ordered list of header definitions (may be empty for {@code none}). */
     public List<HeaderDef>    getHeaders() { return headers; }
+
+    /**
+     * Returns {@code true} if this {@code oauth2} configuration should perform an automatic
+     * client_credentials token exchange (via {@code oauth2_token_url}, {@code oauth2_client_id},
+     * {@code oauth2_client_secret}, and optional {@code oauth2_scope} connection properties)
+     * rather than expecting the user to paste a static bearer token.
+     */
+    public boolean isClientCredentials() { return clientCredentials; }
 
     // -------------------------------------------------------------------------
 

@@ -62,6 +62,7 @@ public class RestApiMappingLoader
     private static final String ORIGIN_KEY = "$origin";
     private static final String HOSTNAME_KEY = "$hostname";
     private static final String AUTHENTICATION_KEY = "$authentication";
+    private static final String CLIENT_CREDENTIALS_KEY = "client_credentials";
     private static final String ACCEPT_HEADER_KEY = "$accept_header";
     private static final String TABLES_KEY = "$tables";
     private static final String PATH_KEY = "$path";
@@ -237,7 +238,10 @@ public class RestApiMappingLoader
             headers.add(new HeaderDef(name, label, desc, masked, header, value));
         }
 
-        return new AuthConfig(type, headers);
+        final boolean clientCredentials = type == AuthenticationType.OAUTH2
+                && authNode.hasNonNull(CLIENT_CREDENTIALS_KEY) && authNode.get(CLIENT_CREDENTIALS_KEY).asBoolean();
+
+        return new AuthConfig(type, headers, clientCredentials);
     }
 
     /**

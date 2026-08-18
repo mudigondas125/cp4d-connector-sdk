@@ -109,7 +109,13 @@ public class RestDatasourceType extends CustomFlightDatasourceType
         // UI-only fields (header == null) are still shown so the user can supply
         // credentials that are referenced inside another entry's value template.
         final AuthConfig authConfig = mapping.getAuthConfig();
+        final boolean isClientCredentials = authConfig.getType() == AuthenticationType.OAUTH2
+                && authConfig.isClientCredentials();
         for (final AuthConfig.HeaderDef hd : authConfig.getHeaders()) {
+            if (isClientCredentials && "bearer_token".equals(hd.getName())) {
+                // Token is fetched automatically via the client_credentials grant — not user-supplied.
+                continue;
+            }
             final CustomDatasourceTypeProperty prop = new CustomDatasourceTypeProperty()
                     .name(hd.getName())
                     .label(hd.getLabel())
@@ -119,6 +125,44 @@ public class RestDatasourceType extends CustomFlightDatasourceType
                     .masked(hd.isMasked())
                     .group("credentials");
             properties.addConnectionItem(prop);
+        }
+
+        // When oauth2 is configured for an automatic client_credentials token exchange, expose
+        // the token endpoint and client credentials instead of a pasted bearer token.
+        if (isClientCredentials) {
+            properties.addConnectionItem(
+                    new CustomDatasourceTypeProperty()
+                            .name("oauth2_token_url")
+                            .label("Token URL")
+                            .description("OAuth 2.0 token endpoint URL")
+                            .type(TypeEnum.STRING)
+                            .required(true)
+                            .group("credentials"));
+            properties.addConnectionItem(
+                    new CustomDatasourceTypeProperty()
+                            .name("oauth2_client_id")
+                            .label("Client ID")
+                            .description("OAuth 2.0 client ID")
+                            .type(TypeEnum.STRING)
+                            .required(true)
+                            .group("credentials"));
+            properties.addConnectionItem(
+                    new CustomDatasourceTypeProperty()
+                            .name("oauth2_client_secret")
+                            .label("Client Secret")
+                            .description("OAuth 2.0 client secret")
+                            .type(TypeEnum.STRING)
+                            .required(true)
+                            .masked(true)
+                            .group("credentials"));
+            properties.addConnectionItem(
+                    new CustomDatasourceTypeProperty()
+                            .name("oauth2_scope")
+                            .label("Scope")
+                            .description("OAuth 2.0 scope (optional)")
+                            .type(TypeEnum.STRING)
+                            .required(false)
+                            .group("credentials"));
         }
 
         // Define the source interaction properties.
