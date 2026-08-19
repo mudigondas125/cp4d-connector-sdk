@@ -7,6 +7,7 @@ package com.ibm.connect.restconnector;
 
 import static org.slf4j.LoggerFactory.getLogger;
 
+import java.io.IOException;
 import java.net.MalformedURLException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import org.apache.arrow.flight.Ticket;
 import org.apache.arrow.vector.types.pojo.Schema;
@@ -40,6 +43,9 @@ import com.ibm.wdp.connect.sdk.connector.SdkInputInteraction;
 public class RestInputInteraction implements SdkInputInteraction
 {
     private static final Logger LOGGER = getLogger(RestInputInteraction.class);
+
+    private static final Pattern BASE64_PATTERN = Pattern.compile("base64\\(([^)]+)\\)");
+    private static final Pattern VAR_PATTERN     = Pattern.compile("\\$([A-Za-z_][A-Za-z0-9_]*)");
 
     private final ModelMapper modelMapper = new ModelMapper();
     private final RestConnector connector;
@@ -118,13 +124,15 @@ public class RestInputInteraction implements SdkInputInteraction
         LOGGER.info("Starting stream for table: {}", tableName);
 
         final Map<String, String> authHeaders = buildAuthHeaders();
+        final String acceptHeader = connector.getApiMapping().getAcceptHeader();
 
         final JsonToArrowStream jsonStream = new JsonToArrowStream(
                 url,
                 tableDef.getDataPath(),
                 tableDef.getFields(),
                 authHeaders,
-                tableDef.getPaginationConfig());
+                tableDef.getPaginationConfig(),
+                acceptHeader);
 
         try {
             jsonStream.streamTo(writer);
@@ -147,28 +155,57 @@ public class RestInputInteraction implements SdkInputInteraction
         try {
             final URL configUrl = new URL(connector.getApiMapping().getBaseUrl());
             final String protocol = configUrl.getProtocol();
-            final String host = configUrl.getHost();
-            final int port = configUrl.getPort();
-            // Preserve the path prefix from $hostname (e.g. "/api/1.0" in "https://host/api/1.0")
+            // Preserve the path prefix from baseUrl (e.g. "/api/1.0" in "https://host/api/1.0")
             final String basePath = configUrl.getPath();
 
-            // Omit the port when none was written in the config — avoids sending
-            // explicit default ports (e.g. :443) that some servers reject.
-            final String authority = port == -1 ? host : host + ":" + port;
+            // Use host and port from connection properties if supplied; fall back to the config URL.
+            final Object hostProp = connectionProperties.get("host");
+            final Object portProp = connectionProperties.get("port");
+
+            final String host = (hostProp != null && !hostProp.toString().isBlank())
+                    ? hostProp.toString()
+                    : configUrl.getHost();
+
+            final String authority;
+            if (portProp != null && !portProp.toString().isBlank()) {
+                authority = host + ":" + portProp;
+            } else {
+                final int configPort = configUrl.getPort();
+                authority = configPort == -1 ? host : host + ":" + configPort;
+            }
+
             final String url = protocol + "://" + authority + basePath + tableDef.getPath();
             LOGGER.debug("Built request URL: {}", url);
             return url;
         } catch (MalformedURLException e) {
-            LOGGER.error("Failed to parse base URL from config: {}", connector.getApiMapping().getBaseUrl(), e);
+            LOGGER.error("Failed to build request URL (baseUrl: {}, host: {}, port: {})",
+                    connector.getApiMapping().getBaseUrl(),
+                    connectionProperties.get("host"),
+                    connectionProperties.get("port"), e);
             throw new IllegalStateException("Invalid base URL in configuration", e);
         }
     }
 
-    private Map<String, String> buildAuthHeaders()
+    /**
+     * Builds the HTTP authentication headers by evaluating each {@link AuthConfig.HeaderDef}
+     * value template against the current connection properties.
+     *
+     * <p><b>Template syntax</b><br>
+     * A value string may contain {@code $name} placeholders.  Each placeholder is replaced
+     * with the corresponding connection-property value.  The special form
+     * {@code base64(expr)} causes the engine to base64-encode the UTF-8 bytes of {@code expr}
+     * after all {@code $name} substitutions inside it have been applied — this is the mechanism
+     * used for HTTP Basic authentication:
+     * <pre>  "Basic base64($username:$password)"</pre>
+     *
+     * <p>Header definitions whose {@code header} or {@code value} fields are {@code null} are
+     * skipped (they are UI-only credential fields used only as inputs to other templates).
+     */
+    private Map<String, String> buildAuthHeaders() throws IOException
     {
-        final AuthenticationType authType = connector.getApiMapping().getAuthenticationTypeEnum();
+        final AuthConfig authConfig = connector.getApiMapping().getAuthConfig();
 
-        if (authType == AuthenticationType.NONE) {
+        if (authConfig.getType() == AuthenticationType.NONE) {
             LOGGER.debug("No authentication configured");
             return null;
         }
@@ -178,40 +215,103 @@ public class RestInputInteraction implements SdkInputInteraction
             return null;
         }
 
+        Map<String, Object> effectiveProperties = connectionProperties;
+        if (authConfig.getType() == AuthenticationType.OAUTH2 && authConfig.isClientCredentials()) {
+            effectiveProperties = withClientCredentialsToken();
+        }
+
         final Map<String, String> headers = new HashMap<>();
 
-        if (authType == AuthenticationType.API_KEY) {
-            final Object apiKeyObj = connectionProperties.get("api_key");
-            if (apiKeyObj != null) {
-                headers.put("Authorization", "ApiKey " + apiKeyObj.toString());
-                LOGGER.debug("Using API Key authentication");
-            } else {
-                LOGGER.warn("API key not provided in connection properties");
+        for (final AuthConfig.HeaderDef hd : authConfig.getHeaders()) {
+            if (hd.getHeader() == null || hd.getValue() == null) {
+                // UI-only credential field — used as a $var in another entry's template
+                continue;
             }
-        } else if (authType == AuthenticationType.OAUTH2) {
-            final Object tokenObj = connectionProperties.get("bearer_token");
-            if (tokenObj != null) {
-                headers.put("Authorization", "Bearer " + tokenObj.toString());
-                LOGGER.debug("Using OAuth 2.0 Bearer Token authentication");
-            } else {
-                LOGGER.warn("Bearer token not provided in connection properties");
+            final String resolved = resolveTemplate(hd.getValue(), effectiveProperties);
+            if (resolved == null) {
+                LOGGER.warn("Could not resolve value template '{}' for header '{}' — skipping",
+                        hd.getValue(), hd.getHeader());
+                continue;
             }
-        } else if (authType == AuthenticationType.BASIC) {
-            final Object usernameObj = connectionProperties.get("username");
-            final Object passwordObj = connectionProperties.get("password");
-            if (usernameObj != null && passwordObj != null) {
-                final String credentials = usernameObj.toString() + ":" + passwordObj.toString();
-                final String encoded = Base64.getEncoder()
-                        .encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
-                headers.put("Authorization", "Basic " + encoded);
-                LOGGER.debug("Using Basic authentication");
-            } else {
-                LOGGER.warn("Username or password not provided in connection properties");
-            }
-        } else {
-            LOGGER.warn("Unknown authentication type: {}", authType);
+            // Multiple header defs may target the same HTTP header (unusual but allowed);
+            // last writer wins — in practice each header name appears only once.
+            headers.put(hd.getHeader(), resolved);
+            LOGGER.debug("Set auth header '{}' from template '{}'", hd.getHeader(), hd.getValue());
         }
 
         return headers.isEmpty() ? null : headers;
+    }
+
+    /**
+     * Fetches (or reuses a cached) OAuth 2.0 access token via the client_credentials grant, using
+     * the {@code oauth2_token_url}, {@code oauth2_client_id}, {@code oauth2_client_secret}, and
+     * optional {@code oauth2_scope} connection properties, and returns a copy of
+     * {@link #connectionProperties} with the fetched token added under the
+     * {@code bearer_token} placeholder consumed by the {@code $authentication.headers} templates.
+     *
+     * @return the effective connection properties to use for header template resolution
+     * @throws IOException
+     *             if the token request fails
+     */
+    private Map<String, Object> withClientCredentialsToken() throws IOException
+    {
+        final Object tokenUrlObj = connectionProperties.get("oauth2_token_url");
+        final Object clientIdObj = connectionProperties.get("oauth2_client_id");
+        final Object clientSecretObj = connectionProperties.get("oauth2_client_secret");
+        final Object scopeObj = connectionProperties.get("oauth2_scope");
+
+        if (tokenUrlObj == null || clientIdObj == null || clientSecretObj == null) {
+            LOGGER.warn("OAuth2 client_credentials is configured but connection properties "
+                    + "'oauth2_token_url', 'oauth2_client_id', or 'oauth2_client_secret' are missing");
+            return connectionProperties;
+        }
+
+        final String accessToken = OAuth2ClientCredentialsTokenCache.getAccessToken(
+                tokenUrlObj.toString(), clientIdObj.toString(), clientSecretObj.toString(),
+                scopeObj != null ? scopeObj.toString() : null);
+
+        final Map<String, Object> augmented = new HashMap<>(connectionProperties);
+        augmented.put("bearer_token", accessToken);
+        return augmented;
+    }
+
+    /**
+     * Evaluates a value template by substituting {@code $name} placeholders and applying
+     * any {@code base64(expr)} wrappers.
+     *
+     * @param template
+     *            the template string, e.g. {@code "Bearer $bearer_token"} or
+     *            {@code "Basic base64($username:$password)"}
+     * @param props
+     *            the connection properties map supplying placeholder values
+     * @return the fully-resolved string, or {@code null} if a required placeholder is missing
+     */
+    private static String resolveTemplate(String template, Map<String, Object> props)
+    {
+        // Step 1 — substitute all $name placeholders
+        final Matcher varMatcher = VAR_PATTERN.matcher(template);
+        final StringBuffer afterVars = new StringBuffer();
+        while (varMatcher.find()) {
+            final String varName = varMatcher.group(1);
+            final Object val = props.get(varName);
+            if (val == null) {
+                return null; // required placeholder missing
+            }
+            varMatcher.appendReplacement(afterVars, Matcher.quoteReplacement(val.toString()));
+        }
+        varMatcher.appendTail(afterVars);
+
+        // Step 2 — apply base64(...) if present
+        final Matcher b64Matcher = BASE64_PATTERN.matcher(afterVars.toString());
+        final StringBuffer result = new StringBuffer();
+        while (b64Matcher.find()) {
+            final String inner   = b64Matcher.group(1);
+            final String encoded = Base64.getEncoder()
+                    .encodeToString(inner.getBytes(StandardCharsets.UTF_8));
+            b64Matcher.appendReplacement(result, Matcher.quoteReplacement(encoded));
+        }
+        b64Matcher.appendTail(result);
+
+        return result.toString();
     }
 }
